@@ -18,7 +18,7 @@ Tested on a PS4 Pro, firmware 9.00, GoldHEN.
   split-screen work.
 - PS4 Pro: runs in **full Neo mode** — all 16 render backends (4 SE / 16 RB /
   36 CUs at 911 MHz), with 16-pipe RADV tiling calibrated against the Pro's
-  hardware. Render resolution 1080p, 1440p (default on a Pro) or **2160p**, set
+  hardware. Render resolution 1080p, 1440p or **2160p (default on a Pro)**, set
   in the options menu; 2160p holds 60 fps. On a 4K TV the output is native
   3840x2160.
 - Not yet tested: a base PS4, a second physical controller in split-screen.

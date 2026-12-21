@@ -2068,7 +2068,7 @@ static const struct { const char *key; double def; } kResetDefaults[] = {
     /* GRAPHICS (port/src/video.c initializers) */
     { "Video.MSAA",                 2 },   /* = 2 */
 #ifdef PLATFORM_PS4
-    { "Video.RenderResolution",     0 },   /* = 1440p in Neo mode, else 1080p (kResetDefault) */
+    { "Video.RenderResolution",     0 },   /* = 2160p in Neo mode, else 1080p (kResetDefault) */
 #endif
     { "Video.TextureFilter",        1 },   /* = 1 (bilinear) */
     { "Video.Anisotropy",           4 },   /* = 4 */
@@ -2113,7 +2113,7 @@ static const struct { const char *key; double def; } kResetDefaults[] = {
 static double kResetDefault(const char *key)
 {
 #ifdef PLATFORM_PS4
-    if (strcmp(key, "Video.RenderResolution") == 0) return ps4IsNeoMode() ? 1 : 0;   /* as video.c */
+    if (strcmp(key, "Video.RenderResolution") == 0) return ps4IsNeoMode() ? 2 : 0;   /* as video.c */
 #endif
     for (size_t i = 0; i < sizeof(kResetDefaults) / sizeof(kResetDefaults[0]); i++)
         if (strcmp(kResetDefaults[i].key, key) == 0) return kResetDefaults[i].def;
@@ -3846,7 +3846,7 @@ static const struct { const char *key, *help; } kRowHelp[] = {
     { "Game.HudScale", "Scales ammo, pickup text, dialogue and this menu." },
     { "Game.SkipIntro", "Skips the intro and opens the file select screen." },
     { "Game.AutoPause", "Pauses a mission when the PS button menu opens." },
-    { "Video.RenderResolution", "Draws the game sharper, then scales it to the screen. 2160p can slow down." },
+    { "Video.RenderResolution", "Draws the game sharper, then scales it to the screen." },
     { "Game.AllUnlocked", "Unlocks all levels, 007 mode and every cheat." },
     { "Game.CheckUpdates", "Notifies you when a new version is available." },
 };

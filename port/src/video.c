@@ -587,8 +587,8 @@ PD_CONSTRUCTOR static void videoConfigInit(void)
     configRegisterInt("Video.Fullscreen",    &cfgFullscreen, 0, 1);
     configRegisterInt("Video.FullscreenMode", &cfgFullscreenMode, 0, 1);   /* D511: 0 borderless, 1 exclusive */
 #ifdef PLATFORM_PS4
-    /* 1440p on a PS4 Pro in Neo mode (2160p dips into the 40s in the Dam), 1080p on a base PS4. */
-    gfx_ps4_render_res = ps4IsNeoMode() ? 1 : 0;
+    /* 2160p on a PS4 Pro in Neo mode (full 16-RB path), 1080p on a base PS4. */
+    gfx_ps4_render_res = ps4IsNeoMode() ? 2 : 0;
     configRegisterInt("Video.RenderResolution", &gfx_ps4_render_res, 0, 2);   /* gfx_ps4.cpp */
 #endif
     configRegisterInt("Window.Width",        &cfgWinW,       0, 16384);
