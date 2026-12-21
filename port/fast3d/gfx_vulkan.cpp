@@ -147,6 +147,7 @@ struct Image {
     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
     uint32_t width = 0, height = 0, mips = 1;
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
+    uint32_t serial = 0;   // creation order (GE_TEXLOG: is this a re-creation?)
 };
 
 struct Buffer {
@@ -286,6 +287,36 @@ int vk_debug() {
 }
 int g_logged_draws = 0;
 
+// GE_TEXLOG (env.txt): per-upload texture trace, see vk_texlog().
+static int texlog_on() {
+    static int on = -1;
+    if (on < 0) on = getenv("GE_TEXLOG") != nullptr;
+    return on;
+}
+
+// GE_TEXLINEAR (env.txt): create sampled textures as linear images instead of tiled.
+//   1          = every sampled texture (diagnostic)
+//   <pixels>   = only textures with w*h <= that many pixels (e.g. 16384 = 128x128)
+// values above 1 are an area threshold, so small UI textures can be linear while the
+// level keeps tiled layouts.
+static int texlinear_on(uint64_t area) {
+    static int v = -2;
+    if (v == -2) {
+        const char *e = getenv("GE_TEXLINEAR");
+        v = e ? atoi(e) : 0;
+    }
+    if (v <= 0) return 0;
+    if (v == 1) return 1;
+    return area <= (uint64_t)v;
+}
+
+// GE_NOMIPS (env.txt): diagnostic; never create or sample mip chains.
+static int texnomips_on() {
+    static int on = -1;
+    if (on < 0) on = getenv("GE_NOMIPS") != nullptr;
+    return on;
+}
+
 void vk_check(VkResult r, const char *what) {
     if (r != VK_SUCCESS) {
         sysFatalError("Vulkan: %s failed (%d)", what, (int)r);
@@ -314,6 +345,8 @@ void barrier(VkCommandBuffer cmd, Image &img, VkImageLayout to) {
 Image create_image(uint32_t w, uint32_t h, uint32_t mips, VkFormat format, VkSampleCountFlagBits samples,
                    VkImageUsageFlags usage, bool rgb_only_sampling) {
     Image img;
+    static uint32_t next_serial = 0;
+    img.serial = ++next_serial;
     img.width = w;
     img.height = h;
     img.mips = mips;
@@ -327,6 +360,12 @@ Image create_image(uint32_t w, uint32_t h, uint32_t mips, VkFormat format, VkSam
     ci.arrayLayers = 1;
     ci.samples = samples;
     ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    if (usage & VK_IMAGE_USAGE_SAMPLED_BIT && !(usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &&
+        texlinear_on((uint64_t)w * h)) {
+        /* GE_TEXLINEAR=1 (env.txt): sampled textures only, no tiling at all. If the menu
+         * glyph blocks go away, the corruption is in tile addressing, not in the contents. */
+        ci.tiling = VK_IMAGE_TILING_LINEAR;
+    }
     ci.usage = usage;
     ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VmaAllocationCreateInfo ai = {};
@@ -391,7 +430,13 @@ void doom(Buffer &buf) {
     buf = Buffer();
 }
 
-VkSampler get_sampler(const SamplerKey &k, uint32_t max_mip) {
+VkSampler get_sampler(const SamplerKey &k_in, uint32_t max_mip) {
+    // GE_SIMPLE_SAMPLER=1 (env.txt): ignore the game's sampler state for everything -- nearest,
+    // clamp, no mips, no anisotropy. Isolates "the menu glyph quads sample an opaque texel"
+    // from wrap/mip/filter behaviour without touching uploads or layouts.
+    static int simple = -1;
+    if (simple < 0) simple = getenv("GE_SIMPLE_SAMPLER") != nullptr;
+    const SamplerKey k = simple ? SamplerKey{0, 0, 0, 0, 2, 2, 1} : k_in;
     const uint32_t key = k.pack() ^ (max_mip << 24);
     auto it = g.samplers.find(key);
     if (it != g.samplers.end()) return it->second;
@@ -884,12 +929,19 @@ struct TexBinding {
 TexBinding texture_binding(int unit) {
     const Bound &b = g.bound[unit];
     if (b.fb >= 0 && b.fb < (int)g.fbs.size() && g.fbs[b.fb].color.image) {
+        if (texlog_on()) {
+            static int logged = 0;
+            if (logged++ < 200)
+                sysLogPrintf(LOG_INFO, "texlog: FB-BIND unit=%d fb=%d (%ux%u)", unit, b.fb,
+                             g.fbs[b.fb].width, g.fbs[b.fb].height);
+        }
         Image &img = readable_color(b.fb);
         barrier(frame().draw, img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         return {img.sample_view, get_sampler(g.fbs[b.fb].sampler, 0)};
     }
     auto it = g.textures.find(b.texture);
     if (it == g.textures.end() || !it->second.img.image) {
+        if (texlog_on()) sysLogPrintf(LOG_INFO, "texlog: WHITE-FALLBACK unit=%d id=%u (no image)", unit, b.texture);
         return {g.white.sample_view, get_sampler(SamplerKey{0, 0, 0, 0, 0, 0, 1}, 0)};
     }
     return {it->second.img.sample_view, get_sampler(it->second.sampler, it->second.img.mips - 1)};
@@ -908,6 +960,28 @@ void draw(float buf_vbo[], size_t buf_vbo_len, size_t num_tris) {
     VkCommandBuffer cmd = f.draw;
     ShaderProgram_ &prg = *g.program;
 
+    if (texlog_on()) {
+        // One line per unique draw signature, with the first vertex position: lets us find the
+        // draw that lands on a broken glyph cell and see which texture (or none) it used.
+        // Position is in the game's screen space (N64 coords, before the viewport scale).
+        static std::unordered_map<uint64_t, int> seen;
+        const Bound &b0 = g.bound[0];
+        auto tit = g.textures.find(b0.texture);
+        const uint32_t tw = tit != g.textures.end() ? tit->second.img.width : 0;
+        const uint32_t th = tit != g.textures.end() ? tit->second.img.height : 0;
+        const int32_t px = (int32_t)buf_vbo[0], py = (int32_t)buf_vbo[1];
+        const uint64_t key = ((uint64_t)(b0.texture & 0xfffff) << 44) ^ ((uint64_t)(tw & 0x3ff) << 34) ^
+                             ((uint64_t)(th & 0x3ff) << 24) ^ ((uint64_t)(prg.flags & 0xffff) << 8) ^
+                             ((uint64_t)(num_tris & 0xff) << 32) ^ (uint64_t)(px & 0x1ff) ^
+                             ((uint64_t)(py & 0x1ff) << 20);
+        auto ins = seen.emplace(key, 1);
+        if (ins.second && seen.size() <= 600)
+            sysLogPrintf(LOG_INFO,
+                         "texlog: DRAW id=%u %ux%u flags=%#x tris=%zu fb_bind=%d at=%d,%d texused=%d%d",
+                         b0.texture, tw, th, prg.flags, num_tris, b0.fb, px, py,
+                         prg.used_textures[0], prg.used_textures[1]);
+    }
+
     // Textures first: binding a framebuffer may need commands outside the pass.
     TexBinding tex[2];
     bool needs_outside = false;
@@ -918,6 +992,20 @@ void draw(float buf_vbo[], size_t buf_vbo_len, size_t num_tris) {
         }
     }
     if (needs_outside) end_pass();
+    if (texlog_on()) {
+        // A program that does not sample a unit, while a small texture is bound there, is how
+        // the port currently renders a "solid" quad: it substitutes the white 1x1. Log those,
+        // so a text glyph drawn with no texture shows up instead of hiding behind the shader.
+        static int logged = 0;
+        for (int t = 0; t < 2; t++) {
+            if (prg.used_textures[t] || logged >= 200) continue;
+            auto it = g.textures.find(g.bound[t].texture);
+            if (it == g.textures.end() || !it->second.img.image || it->second.img.width > 32) continue;
+            logged++;
+            sysLogPrintf(LOG_INFO, "texlog: NO-TEX unit=%d bound id=%u %ux%u flags=%#x", t,
+                         g.bound[t].texture, it->second.img.width, it->second.img.height, prg.flags);
+        }
+    }
     for (int t = 0; t < 2; t++) {
         tex[t] = prg.used_textures[t] ? texture_binding(t) : TexBinding{g.white.sample_view,
                                                                       get_sampler(SamplerKey{0, 0, 0, 0, 0, 0, 1}, 0)};
@@ -1120,13 +1208,64 @@ static void vk_select_texture(int tile, uint32_t id, bool linear_filter) {
     g.active_unit = tile;
 }
 
+// GE_TEXLOG (env.txt): trace every texture upload. The boot-only glyph
+// corruption is state-dependent, and the open question is whether the second
+// upload of the same texture (after a level load) differs in shape, in
+// contents, or only in where the allocation landed. This prints all three:
+// dimensions/mips, a content hash of the RGBA source, and the VMA offset.
+static void vk_texlog(uint32_t id, const Image &img, const uint8_t *rgba, uint32_t w, uint32_t h,
+                      uint32_t levels, bool mips) {
+    static int lines = 0;
+    if (!texlog_on() || lines >= 4000) return;
+    lines++;
+    uint64_t hash = 1469598103934665603ull;
+    for (size_t i = 0, n = (size_t)w * h * 4; i < n; i++) {
+        hash ^= rgba[i];
+        hash *= 1099511628211ull;
+    }
+    VmaAllocationInfo ai = {};
+    vmaGetAllocationInfo(g.vma, img.alloc, &ai);
+    sysLogPrintf(LOG_INFO,
+                 "texlog: id=%u ser=%u %ux%u lv=%u mips=%d hash=%016llx need=%llu off=%llu px0=%02x%02x%02x%02x",
+                 id, img.serial, w, h, levels, (int)mips, (unsigned long long)hash,
+                 (unsigned long long)ai.size, (unsigned long long)ai.offset, rgba[0], rgba[1], rgba[2],
+                 rgba[3]);
+}
+
+// GE_TEXDUMP (env.txt): write the alpha channel and RGB of every uploaded texture <= 256x256
+// to /data/GoldenEye64/texdump/ as PGM/PPM (first 400 uploads). The menu glyph blocks are
+// whole atlas cells drawn opaque; this answers whether the cell is already opaque in the bytes
+// the port hands to Vulkan (a decoding/assembly bug) or only after the GPU read (addressing).
+static void vk_texdump(uint32_t id, const uint8_t *rgba, uint32_t w, uint32_t h, uint32_t levels) {
+    static int on = -1, n = 0;
+    if (on < 0) on = getenv("GE_TEXDUMP") != nullptr;
+    if (!on || n >= 400 || w > 256 || h > 256) return;
+    char nm[160];
+    snprintf(nm, sizeof nm, "/data/GoldenEye64/texdump/t%03d_id%u_%ux%u_lv%u_a.pgm", n, id, w, h, levels);
+    FILE *f = fopen(nm, "wb");
+    if (f) {
+        fprintf(f, "P5\n%u %u\n255\n", w, h);
+        for (uint32_t i = 0; i < w * h; i++) fputc(rgba[4 * i + 3], f);
+        fclose(f);
+    }
+    snprintf(nm, sizeof nm, "/data/GoldenEye64/texdump/t%03d_id%u_%ux%u_lv%u_rgb.ppm", n, id, w, h, levels);
+    f = fopen(nm, "wb");
+    if (f) {
+        fprintf(f, "P6\n%u %u\n255\n", w, h);
+        for (uint32_t i = 0; i < w * h; i++) fwrite(rgba + 4 * i, 1, 3, f);
+        fclose(f);
+    }
+    n++;
+}
+
 static void vk_upload_texture(const uint8_t *rgba, uint32_t w, uint32_t h, bool gen_mipmaps) {
     if (!w || !h) return;
     const Bound &b = g.bound[g.active_unit];
     if (b.fb >= 0) return;
     Texture &tex = g.textures[b.texture];
     // As gfx_opengl.cpp: 3-point and trilinear always sample mips.
-    const bool mips = gen_mipmaps || g.filter_mode == FILTER_THREE_POINT || g.filter_mode == FILTER_TRILINEAR;
+    const bool mips = !texnomips_on() &&
+                      (gen_mipmaps || g.filter_mode == FILTER_THREE_POINT || g.filter_mode == FILTER_TRILINEAR);
     uint32_t levels = 1;
     if (mips) {
         for (uint32_t m = std::max(w, h); m > 1; m >>= 1) levels++;
@@ -1147,6 +1286,8 @@ static void vk_upload_texture(const uint8_t *rgba, uint32_t w, uint32_t h, bool 
     copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     copy.imageExtent = {w, h, 1};
     vkCmdCopyBufferToImage(cmd, f.staging.buffer, tex.img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    vk_texlog(b.texture, tex.img, rgba, w, h, levels, mips);
+    vk_texdump(b.texture, rgba, w, h, levels);
     // Mip chain by successive linear blits (glGenerateMipmap).
     int32_t mw = (int32_t)w, mh = (int32_t)h;
     for (uint32_t level = 1; level < levels; level++) {

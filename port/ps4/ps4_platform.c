@@ -228,16 +228,27 @@ static char *ps4Trim(char *s)
 static void ps4ApplyEnvFile(void)
 {
     char *text = ps4ReadText(PS4_DATA_DIR "/env.txt");
-    if (!text) return;
-    for (char *line = strtok(text, "\n"); line; line = strtok(NULL, "\n")) {
-        line = ps4Trim(line);
-        char *eq = strchr(line, '=');
-        if (!*line || *line == '#' || !eq) continue;
-        *eq = 0;
-        setenv(ps4Trim(line), ps4Trim(eq + 1), 1);
-        ps4Log("[ps4] env %s=%s", ps4Trim(line), ps4Trim(eq + 1));
+    if (text) {
+        for (char *line = strtok(text, "\n"); line; line = strtok(NULL, "\n")) {
+            line = ps4Trim(line);
+            char *eq = strchr(line, '=');
+            if (!*line || *line == '#' || !eq) continue;
+            *eq = 0;
+            setenv(ps4Trim(line), ps4Trim(eq + 1), 1);
+            ps4Log("[ps4] env %s=%s", ps4Trim(line), ps4Trim(eq + 1));
+        }
+        free(text);
     }
-    free(text);
+    /* On a PS4 Pro, use the full Neo GPU by default (16 render backends): the
+     * calibrated Neo model is what the console was tested with. env.txt still
+     * overrides any of these (e.g. GE_RASTER=0 for the base model). */
+    if (sceKernelIsNeoMode() == 1) {
+        if (!getenv("GE_RASTER"))    setenv("GE_RASTER", "9", 0);
+        if (!getenv("GE_ADDRCFG"))   setenv("GE_ADDRCFG", "0x00012004", 0);
+        if (!getenv("RADV_DEBUG"))   setenv("RADV_DEBUG", "nofastclears,nohiz", 0);
+        ps4Log("[ps4] Neo defaults: GE_RASTER=%s GE_ADDRCFG=%s RADV_DEBUG=%s",
+               getenv("GE_RASTER"), getenv("GE_ADDRCFG"), getenv("RADV_DEBUG"));
+    }
 }
 
 static void ps4ApplyArgsFile(int *argc, char ***argv)

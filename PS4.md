@@ -16,11 +16,15 @@ Tested on a PS4 Pro, firmware 9.00, GoldHEN.
 
 - The campaign plays end to end at 60 fps; saves, rumble, audio and 2-4 player
   split-screen work.
-- PS4 Pro: runs in Neo mode. Render resolution 1080p, 1440p (default on a Pro,
-  holds 60 fps) or 2160p (dips into the 40s in heavy scenes), set in the options
-  menu. On a 4K TV the output is native 3840x2160.
+- PS4 Pro: runs in **full Neo mode** — all 16 render backends (4 SE / 16 RB /
+  36 CUs at 911 MHz), with 16-pipe Radv tiling calibrated against the Pro's
+  hardware. Render resolution 1080p, 1440p (default on a Pro) or **2160p**, set
+  in the options menu; 2160p holds 60 fps, including the previously heavy Dam
+  spot. On a 4K TV the output is native 3840x2160.
+- Neo defaults are applied automatically on a PS4 Pro (`GE_RASTER=9`,
+  `GE_ADDRCFG=0x00012004`, `RADV_DEBUG=nofastclears,nohiz`); `env.txt` can still
+  override them (for example `GE_RASTER=0` for the base model).
 - Not yet tested: a base PS4, a second physical controller in split-screen.
-- Known limit: the renderer uses 4 of the PS4 Pro's 16 render backends.
 
 ## Controls (DualShock 4)
 

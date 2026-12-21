@@ -1,6 +1,6 @@
 --- a/ac_ps4_drm.c
 +++ b/ac_ps4_drm.c
-@@ -93,6 +93,76 @@
+@@ -93,6 +93,200 @@
  #define PS4_GB_ADDR_CONFIG 0x00011003
  #define PS4_MC_ARB_RAMCFG 0x2 /* 16 banks */
  
@@ -23,16 +23,40 @@
 + *  0 = Mesa's Bonaire config, 0x16000012 ("2 SEs / 4 RBs": one packer per SE);
 + *  1 = 2 SEs / 8 RBs, Tahiti's 0x2a00126a (both packers);
 + *  2 = Neo only: 4 SEs / 16 RBs / 36 CUs reported, Hawaii's 0x3a00161a + 0x2e;
-+ *  3 = Neo only: as 2, with 16-pipe tiling (P16_32x32_8x16 tables from shadPS4's
-+ *      alternate per-mode rules, GB_ADDR_CONFIG 16 pipes / 4 SEs), as Hawaii;
++ *  3 = Neo only: as 2, with 16-pipe tiling (P16_32x32_8x16) and the Neo macro
++ *      attributes in the GB_MACROTILE_MODE base fields, as Hawaii;
 + *  4 = Neo only: 4 SEs / 16 RBs / 36 CUs reported, and the raster config is not
 + *      written at all (ac_cmdbuf.c): the system's CLEAR_STATE value stays, as for
 + *      GNM apps, whose firmware init sequences (shadPS4 captures) never set it;
 + *  5 = as 0, but the raster config is not written (control for 4);
-+ *  6 = Neo only: as 4, with the 16-pipe tables, and ac_descriptors.c sets the Neo
++ *  6 = Neo only: as 4 with 16-pipe tables, and ac_descriptors.c sets the Neo
 + *      ALT_TILE_MODE bit (CB_COLOR_INFO bit 31, texture dword 6 bit 24; bit
-+ *      positions from OpenGNM) so the hardware reads its alternate tile table;
-+ *  (7, the GNM driver Neo init register writes on top of 4, changed nothing: removed.) */
++ *      positions from OpenGNM) so the hardware reads its alternate tile table.
++ *      The ALT trio is left zero here on purpose: this is the control that
++ *      showed a zero ALT trio is what broke depth in the mode 3/6 runs;
++ *  8 = Neo only: as 6, with Sony's ALT macro trios in GB_MACROTILE_MODE bits
++ *      8..13 but the base fields left at the base-PS4 values. This is what the
++ *      console ran: geometry mostly right, 8x8 speckles, because addrlib reads
++ *      the base fields while the hardware reads the ALT trio;
++ *  9 = as 8 but PIPE_CONFIG 0x12 (Sony's kPipeConfigP16) instead of 0x10;
++ * 10 = Neo only: as 4 with 16-pipe tables and the Neo macro attributes in the
++ *      base fields, ALT_TILE_MODE off (right if the system's macro table already
++ *      holds the Neo attributes in its base fields);
++ * 11 = Neo only: as 4 with 16-pipe tables, the Neo macro attributes in *both*
++ *      halves of GB_MACROTILE_MODE, and ALT_TILE_MODE on. Addrlib (base fields)
++ *      and the hardware (ALT trio) then agree on the Neo attributes in every
++ *      case; this is the corrected full Neo mode.
++ * 12 = Neo only: Sony's actual register model. The base PIPE_CONFIG keeps an
++ *      addrlib-legal 16-pipe value (0x10, P16_32x32_8x16) so Mesa's addrlib has
++ *      a defined equation for it, and Sony's Neo kPipeConfigP16 (0x12) goes into
++ *      ALT_PIPE_CONFIG, bits 27..31. That field layout is public AMD source
++ *      (addrlib/src/chip/r800/si_gb_reg.h: GB_TILE_MODE_T), and Sony's
++ *      kPipeConfigP16 = 0x12 is the SDK's own enum value. Macro attributes as
++ *      mode 11 (Neo in both halves), ALT_TILE_MODE on.
++ *  (7, the GNM driver Neo init register writes on top of 4, changed nothing: removed.)
++ *
++ * GE_ADDRCFG=<hex> overrides GB_ADDR_CONFIG for every mode >= 2, so the address
++ * config can be swept from env.txt without rebuilding this module. */
 +int ac_ps4_raster_mode(void);
 +
 +int
@@ -42,10 +66,27 @@
 +   if (mode < 0) {
 +      const char *e = getenv("GE_RASTER");
 +      mode = e ? atoi(e) : 0;
-+      if (mode < 0 || mode > 6 || ((mode >= 6 || (mode >= 2 && mode <= 4)) && !ps4_neo()))
++      if (mode < 0 || mode > 12 || ((mode >= 6 || (mode >= 2 && mode <= 4)) && !ps4_neo()))
 +         mode = 0;
 +   }
 +   return mode;
++}
++
++/* Whether the Neo ALT_TILE_MODE bit is allowed on 1D-tiled surfaces. Default 0: the
++ * descriptor's ALT bit is only written for 2D-tiled layouts, where the alt fields carry the
++ * Neo pipe/bank config. With the bit on for 1D-tiled textures (all small surfaces: font
++ * atlases, icons, HUD), menu glyphs rendered as opaque blocks whose set changed with every
++ * texture re-creation; mode 10, which never sets the bit, had correct text.
++ * GE_ALT1D=1 restores the old behaviour for comparison. */
++int ac_ps4_alt_1d(void);
++
++int
++ac_ps4_alt_1d(void)
++{
++   static int on = -1;
++   if (on < 0)
++      on = getenv("GE_ALT1D") != NULL;
++   return on;
 +}
 +
 +static unsigned
@@ -56,28 +97,136 @@
 +}
 +
 +static const uint32_t ps4_neo_tile_modes[32] = {
-+   0x00800410, 0x00800c10, 0x00801410, 0x00801c10, 0x00802410, 0x00800408, 0x00801418,
-+   0x00802418, 0x00000404, 0x00000408, 0x02000410, 0x02000414, 0x02000418, 0x00400408,
-+   0x02400410, 0x02400430, 0x02400414, 0x02400418, 0x0240042c, 0x0100040c, 0x0100041c,
-+   0x01000434, 0x01000424, 0x01000428, 0x0100043c, 0x01000420, 0x01000438, 0, 0, 0, 0, 0,
++   0x00800410, 0x00800c10, 0x00801410, 0x00801c10, 0x00802410,
++   0x00800408, 0x00801418, 0x00802418, 0x00000404, 0x00000408,
++   0x02000410, 0x02000414, 0x02000418, 0x00400408, 0x02400410,
++   0x02400430, 0x02400414, 0x02400418, 0x02400430, 0x0100040c,
++   0x0100041c, 0x01000434, 0x01000424, 0x01000428, 0x0100043c,
++   0x01000420, 0x01000438, 0x00000000, 0x00000000, 0x00000000,
++   0x00000000, 0x00000000,
 +};
++/* Neo macro attributes in the base fields (bank width is the same on both
++ * GPUs; Sony's ALT trios give the Neo bank height / aspect / bank count). */
 +static const uint32_t ps4_neo_macrotile_modes[16] = {
 +   0x98, 0x98, 0x84, 0x84, 0x80, 0x80, 0x40, 0x00, 0xd8, 0x98, 0x84, 0x80, 0x40, 0x40, 0x00, 0x00,
++};
++
++/* Modes 8/9: the same 16-pipe modes with the pipe field rewritten to Sony's
++ * kPipeConfigP16 (0x12), one past AMD's stock P16_32x32_16x16 (0x11). */
++static const uint32_t ps4_neo_tile_modes_p12[32] = {
++   0x00800490, 0x00800c90, 0x00801490, 0x00801c90, 0x00802490,
++   0x00800488, 0x00801498, 0x00802498, 0x00000484, 0x00000488,
++   0x02000490, 0x02000494, 0x02000498, 0x00400488, 0x02400490,
++   0x024004b0, 0x02400494, 0x02400498, 0x024004b0, 0x0100048c,
++   0x0100049c, 0x010004b4, 0x010004a4, 0x010004a8, 0x010004bc,
++   0x010004a0, 0x010004b8, 0x00000000, 0x00000000, 0x00000000,
++   0x00000000, 0x00000000,
++};
++
++/* Modes 8/9: Sony's base-PS4 trios plus the Neo ALT copy in bits 8..13 (the
++ * placement is inferred; see PS4-NEO-SDK-FINDINGS.md 8.2). The alt trios were
++ * checked row by row against OpenGNM's gpaGetAlt* for all 16 modes. */
++static const uint32_t ps4_neo_macrotile_alts[16] = {
++   0x26e8, 0x26d4, 0x21d0, 0x21d0, 0x2080, 0x2040, 0x1000, 0x0000,
++   0x36ec, 0x26e8, 0x21d4, 0x20d0, 0x1080, 0x1040, 0x0000, 0x0000,
++};
++
++/* Mode 11: the Neo attributes in *both* halves, so addrlib (bits 0..7) and the
++ * hardware's ALT decode (bits 8..13) agree whether or not the ALT bit lands. */
++static const uint32_t ps4_neo_macrotile_full[16] = {
++   0x2698, 0x2698, 0x2184, 0x2184, 0x2080, 0x2080, 0x1040, 0x0000,
++   0x36d8, 0x2698, 0x2184, 0x2080, 0x1040, 0x1040, 0x0000, 0x0000,
 +};
 +
 +static bool
 +ps4_p16(void)
 +{
-+   return ac_ps4_raster_mode() == 3 || ac_ps4_raster_mode() == 6;
++   const int mode = ac_ps4_raster_mode();
++   return mode == 3 || mode >= 6;
 +}
-+#define PS4_TILE_MODES (ps4_p16() ? ps4_neo_tile_modes : ps4_tile_modes)
-+#define PS4_MACROTILE_MODES (ps4_p16() ? ps4_neo_macrotile_modes : ps4_macrotile_modes)
-+#define PS4_ADDR_CONFIG (ps4_p16() ? 0x00012004 : PS4_GB_ADDR_CONFIG)
++
++/* Mode 12: the same 16-pipe modes with Sony's Neo kPipeConfigP16 (0x12) in
++ * ALT_PIPE_CONFIG, bits 27..31, and an addrlib-legal 0x10 in the base field.
++ * GB_TILE_MODE_T in addrlib/src/chip/r800/si_gb_reg.h (public AMD source) puts
++ * ALT_PIPE_CONFIG there; the SDK's own PipeConfig enum has kPipeConfigP16 =
++ * 0x12, one past AMD's last stock value, so only the alt field can carry it
++ * without handing addrlib a PIPE_CONFIG it has no equation for. */
++static const uint32_t ps4_neo_tile_modes_alt[32] = {
++    0x90800410, 0x90800c10, 0x90801410, 0x90801c10, 0x90802410,
++    0x90800408, 0x90801418, 0x90802418, 0x90000404, 0x90000408,
++    0x92000410, 0x92000414, 0x92000418, 0x90400408, 0x92400410,
++    0x92400430, 0x92400414, 0x92400418, 0x92400430, 0x9100040c,
++    0x9100041c, 0x91000434, 0x91000424, 0x91000428, 0x9100043c,
++    0x91000420, 0x91000438, 0x00000000, 0x00000000, 0x00000000,
++    0x00000000, 0x00000000,
++};
++
++static bool
++ps4_p12(void)
++{
++   return ac_ps4_raster_mode() == 9;
++}
++
++static bool
++ps4_full_macro(void)
++{
++   const int mode = ac_ps4_raster_mode();
++   return mode == 8 || mode == 9 || mode == 11 || mode == 12;
++}
++static bool
++ps4_alt_bit(void)
++{
++   const int mode = ac_ps4_raster_mode();
++   return mode == 6 || mode == 8 || mode == 9 || mode == 11 || mode == 12;
++}
++static bool
++ps4_alt_pipe(void)
++{
++   return ac_ps4_raster_mode() == 12;
++}
++#define PS4_TILE_MODES (ps4_alt_pipe() ? ps4_neo_tile_modes_alt : ps4_p12() ? ps4_neo_tile_modes_p12 : ps4_p16() ? ps4_neo_tile_modes : ps4_tile_modes)
++#define PS4_MACROTILE_MODES (ps4_full_macro() ? ps4_neo_macrotile_full : ps4_p16() ? ps4_neo_macrotile_modes : ps4_macrotile_modes)
++
++/* GB_ADDR_CONFIG for the Neo modes; GE_ADDRCFG overrides it (env.txt). */
++static uint32_t
++ps4_addr_config(void)
++{
++   if (!ps4_p16())
++      return PS4_GB_ADDR_CONFIG;
++   const char *e = getenv("GE_ADDRCFG");
++   return e ? (uint32_t)strtoul(e, NULL, 0) : 0x00012004;
++}
++#define PS4_ADDR_CONFIG ps4_addr_config()
 +
  struct amdgpu_bo {
     uint32_t handle;
     uint64_t size;
-@@ -928,6 +999,8 @@
+@@ -229,7 +423,10 @@
+ /* Guards the address-space heaps (va_range_free has no device argument). */
+ static simple_mtx_t ps4_va_lock = SIMPLE_MTX_INITIALIZER;
+ 
+-static void
++/* Non-static: ac_surface.c logs layouts through it (GE_SURFLOG). */
++void ps4_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
++
++void
+ ps4_log(const char *fmt, ...)
+ {
+    char line[256];
+@@ -917,6 +1114,12 @@
+       return -ENOMEM;
+    simple_mtx_init(&dev->lock, mtx_plain);
+ 
++   /* GE_STDERRLOG=1 (env.txt): Mesa's own debug output (RADV_DEBUG=img and friends use plain
++    * fprintf(stderr, ...)) is not routed anywhere by this winsys, so point the stream at a file
++    * before anything creates an image. */
++   if (getenv("GE_STDERRLOG"))
++      freopen("/data/GoldenEye64/radv-stderr.log", "w", stderr);
++
+    if (!ps4_load_gnm(dev))
+       goto fail;
+    dev->va_start = ps4_reserve_window(PS4_VA_SIZE, 0x200000);
+@@ -928,6 +1131,8 @@
        goto fail;
     ps4_log("radv/ps4: GPU address windows %#llx (16 GiB), %#llx (32-bit)\n",
             (unsigned long long)dev->va_start, (unsigned long long)dev->va32_start);
@@ -86,7 +235,7 @@
     util_vma_heap_init(&dev->va_heap, dev->va_start, PS4_VA_SIZE);
     util_vma_heap_init(&dev->va32_heap, dev->va32_start, PS4_VA32_SIZE);
  
-@@ -2632,19 +2705,19 @@
+@@ -2632,19 +2837,19 @@
     info->chip_external_rev = 0x14; /* Bonaire range: identified as CHIP_BONAIRE (gfx7) */
     info->family_id = FAMILY_CI;
     info->ids_flags = AMDGPU_IDS_FLAGS_FUSION;
@@ -115,7 +264,7 @@
     info->vram_type = AMDGPU_VRAM_TYPE_GDDR5;
     info->vram_bit_width = 256;
     return 0;
-@@ -2657,16 +2730,16 @@
+@@ -2657,16 +2862,16 @@
     d->device_id = 0x9920;
     d->external_rev = 0x14;
     d->family = FAMILY_CI;
@@ -139,7 +288,7 @@
     d->num_hw_gfx_contexts = 8;
     d->ids_flags = AMDGPU_IDS_FLAGS_FUSION;
     d->virtual_address_offset = dev->va_start;
-@@ -2740,11 +2813,11 @@
+@@ -2740,11 +2945,11 @@
     for (unsigned i = 0; i < count; i++) {
        const unsigned reg = dword_offset + i;
        if (reg >= 0x2644 && reg < 0x2644 + 32)

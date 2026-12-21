@@ -15,7 +15,7 @@
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 ge_dolphinps4
-ROOT="$HOME/dolphinps4-build"
+ROOT="${PS4_BUILD_ROOT:-$HOME/dolphinps4-build}"
 MESA="$ROOT/src/mesa"
 SRC="$DOLPHINPS4/port/mesa/ac_ps4_drm.c"
 OUT="$ROOT/build/mesa-ge64"
@@ -71,17 +71,34 @@ if ! grep -q "GE PS4 raster" "$CMDBUF"; then
 fi
 [ "$(grep -c 'GE PS4 raster' "$CMDBUF")" -eq 1 ] \
   || { echo "ac_cmdbuf.c changed: raster config skip not patched" >&2; exit 1; }
-# Mode 6: tiled colour targets and textures use the Neo alternate (16-pipe) tile table.
+# Modes 6/8/9/11: tiled colour targets and textures use the Neo alternate tile
+# table (mode 10 leaves ALT off deliberately).
 DESC="$MESA/src/amd/common/ac_descriptors.c"
 if ! grep -q "GE PS4 raster" "$DESC"; then
   perl -0pi -e '
-    s/(\nvoid\nac_build_texture_descriptor\()/\nint ac_ps4_raster_mode(void);\n$1/;
-    s/(      desc\[3\] \|= S_008F1C_TILING_INDEX\(index\);\n)/$1      if (ac_ps4_raster_mode() == 6 && base_level_info->mode >= RADEON_SURF_MODE_1D)\n         desc[6] |= 1u << 24; \/\* GE PS4 raster: Neo ALT_TILE_MODE \*\/\n/;
-    s/(      cb->cb_color_attrib \|= S_028C74_TILE_MODE_INDEX\(tile_mode_index\);\n)/$1      if (ac_ps4_raster_mode() == 6 && level_info->mode >= RADEON_SURF_MODE_1D)\n         cb->cb_color_info |= 1u << 31; \/\* GE PS4 raster: Neo ALT_TILE_MODE \*\/\n/;
+    s/(\nvoid\nac_build_texture_descriptor\()/\nint ac_ps4_raster_mode(void);\nint ac_ps4_alt_1d(void);\n$1/;
+    s/(      desc\[3\] \|= S_008F1C_TILING_INDEX\(index\);\n)/$1      if (ac_ps4_raster_mode() >= 6 \&\& ac_ps4_raster_mode() != 10 \&\& (base_level_info->mode == RADEON_SURF_MODE_2D || ac_ps4_alt_1d()))\n         desc[6] |= 1u << 24; \/\* GE PS4 raster: Neo ALT_TILE_MODE \*\/\n/;
+    s/(      cb->cb_color_attrib \|= S_028C74_TILE_MODE_INDEX\(tile_mode_index\);\n)/$1      if (ac_ps4_raster_mode() >= 6 \&\& ac_ps4_raster_mode() != 10 \&\& (level_info->mode == RADEON_SURF_MODE_2D || ac_ps4_alt_1d()))\n         cb->cb_color_info |= 1u << 31; \/\* GE PS4 raster: Neo ALT_TILE_MODE \*\/\n/;
   ' "$DESC"
 fi
 [ "$(grep -c 'GE PS4 raster' "$DESC")" -eq 2 ] \
   || { echo "ac_descriptors.c changed: ALT_TILE_MODE not patched" >&2; exit 1; }
+# GE PS4 Neo model fix (2026-12-20): Sony's GNM GpuAddress table uses kPipeConfigP16
+# (0x12) for 16-pipe surfaces, one past AMD's last encoding. Addrlib stores the field as
+# enum + 1, so raw 0x12 becomes ADDR_PIPECFG_UNUSED and its bank/tile equations take the
+# default branch (the GoldenEye mode-9 text corruption). Model it as AMD's
+# P16_32x32_16x16 (0x11) in a private copy for addrlib only; the hardware-facing table
+# stays at 0x12 (depth descriptors read info->si_tile_mode_array directly).
+SURF="$MESA/src/amd/common/ac_surface.c"
+if ! grep -q "GE PS4 kPipeConfigP16 model" "$SURF"; then
+  perl -0pi -e '
+    s/(   ADDR_CREATE_INPUT addrCreateInput = \{0\};\n)/   \/* GE PS4 kPipeConfigP16 model: addrlib copy below, hardware table unchanged. *\/\n   uint32_t ge_tile_config[ARRAY_SIZE(info->si_tile_mode_array)];\n$1/;
+    s/(      regValue\.pTileConfig = )info->si_tile_mode_array;/\n      for (unsigned i = 0; i < ARRAY_SIZE(ge_tile_config); i++) {\n         uint32_t v = info->si_tile_mode_array[i];\n         if (((v >> 6) \& 0x1f) == 0x12)\n            v = (v \& ~(0x1fu << 6)) | (0x11u << 6);\n         ge_tile_config[i] = v;\n      }\n      $1ge_tile_config;/;
+  ' "$SURF"
+fi
+[ "$(grep -c 'ge_tile_config' "$SURF")" -ge 4 ] \
+  || { echo "ac_surface.c changed: Neo kPipeConfigP16 model not patched" >&2; exit 1; }
+
 HERE_DIR="$DOLPHINPS4/scripts"
 cp "$script" "$HERE_DIR/.build-mesa-ge64.tmp.sh"
 chmod +x "$HERE_DIR/.build-mesa-ge64.tmp.sh"

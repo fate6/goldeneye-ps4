@@ -152,8 +152,12 @@ hand over FTP:
 2. Settings, saves and logs are in `/data/GoldenEye64/`. `bash tools_ps4/logs.sh <name>`
    fetches the logs into `~/ps4-logs/ge64-<name>/`.
 3. `/data/GoldenEye64/env.txt` (one `NAME=value` per line) sets diagnostic
-   switches, for example `GE_VKDEBUG=1` for more renderer logging. Leave it empty
-   normally.
+   switches, for example `GE_VKDEBUG=1` for more renderer logging. Normally you
+   do not need one: on a PS4 Pro the build selects its tested Neo configuration
+   automatically (`GE_RASTER=9`, `GE_ADDRCFG=0x00012004`,
+   `RADV_DEBUG=nofastclears,nohiz`), and a base PS4 uses the base model. A key in
+   `env.txt` overrides the default (e.g. `GE_RASTER=0` forces the base model on a
+   Pro).
 
 If the game shows the intro logos and then stops, the data files from step 8 are
 missing or in the wrong folder.
