@@ -20,7 +20,7 @@ Tested on a PS4 Pro, firmware 9.00, GoldHEN.
   36 CUs at 911 MHz), with 16-pipe RADV tiling calibrated against the Pro's
   hardware. Render resolution 1080p, 1440p or **2160p (default on a Pro)**, set
   in the options menu; 2160p holds 60 fps. On a 4K TV the output is native
-  3840x2160.
+  3840x2160. Anti-aliasing (MSAA) defaults to 2x at 1080p/1440p and off at 2160p.
 - Not yet tested: a base PS4, a second physical controller in split-screen.
 
 ## Controls (DualShock 4)

@@ -55,6 +55,7 @@ extern MENU current_menu;
 #include "front.h"   /* selected_folder_num (D356 stage probe) */
 #ifdef PLATFORM_PS4
 #include "../ps4/ps4_platform.h"   /* ps4IsNeoMode: render resolution default */
+extern int gfx_ps4_render_res;
 #endif
 #include "bondtypes.h"   /* sImageTableEntry (D555 crosshair pointer: typed field reads) */
 #include "file.h"   /* save_data (D356 reset probe: second-file isolation) */
@@ -2114,6 +2115,7 @@ static double kResetDefault(const char *key)
 {
 #ifdef PLATFORM_PS4
     if (strcmp(key, "Video.RenderResolution") == 0) return ps4IsNeoMode() ? 2 : 0;   /* as video.c */
+    if (strcmp(key, "Video.MSAA") == 0) return gfx_ps4_render_res == 2 ? 1 : 2;   /* 2160p: off; else 2x */
 #endif
     for (size_t i = 0; i < sizeof(kResetDefaults) / sizeof(kResetDefaults[0]); i++)
         if (strcmp(kResetDefaults[i].key, key) == 0) return kResetDefaults[i].def;

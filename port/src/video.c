@@ -589,6 +589,8 @@ PD_CONSTRUCTOR static void videoConfigInit(void)
 #ifdef PLATFORM_PS4
     /* 2160p on a PS4 Pro in Neo mode (full 16-RB path), 1080p on a base PS4. */
     gfx_ps4_render_res = ps4IsNeoMode() ? 2 : 0;
+    /* 2160p does not need MSAA; base/slim 1080p keeps the port's 2x default. */
+    if (gfx_ps4_render_res == 2) cfgMSAA = 1;
     configRegisterInt("Video.RenderResolution", &gfx_ps4_render_res, 0, 2);   /* gfx_ps4.cpp */
 #endif
     configRegisterInt("Window.Width",        &cfgWinW,       0, 16384);
@@ -1086,6 +1088,10 @@ int videoInit(void)
     gfx_detail_textures_enabled = false;
 
     /* MSAA: snap the requested sample count down to a supported power of two. */
+#ifdef PLATFORM_PS4
+    /* 2160p disables MSAA (4K is already dense, and MSAA costs fill rate). */
+    if (gfx_ps4_render_res == 2) cfgMSAA = 1;
+#endif
     gfx_msaa_level = cfgMSAA >= 16 ? 16 : cfgMSAA >= 8 ? 8 : cfgMSAA >= 4 ? 4 : cfgMSAA >= 2 ? 2 : 1;
 
     int winW = cfgWinW > 0 ? cfgWinW : 0;   /* 0 -> gfx_sdl2 auto-fits to the desktop */
